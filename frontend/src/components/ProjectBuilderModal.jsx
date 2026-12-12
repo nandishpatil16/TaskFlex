@@ -1,6 +1,15 @@
 import React, { useState } from "react";
 import { Cpu, Layers, Sparkles, X } from "lucide-react";
 import { api } from "../api/client";
+import { autoPriority } from "../api/localBackend";
+
+function daysUntil(dateStr) {
+  if (!dateStr) return null;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const now = new Date();
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+}
+const PRIORITY_LABEL = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
 
 function defaultDeadline(days = 7) {
   const d = new Date(Date.now() + days * 86400000);
@@ -11,8 +20,10 @@ export function ProjectBuilderModal({ employees, initialTemplate = null, onClose
   const [title, setTitle] = useState(initialTemplate?.title || "");
   const [description, setDescription] = useState(initialTemplate?.description || "");
   const [category, setCategory] = useState(initialTemplate?.category || "Auto-Detect");
-  const [priority, setPriority] = useState("high");
   const [deadline, setDeadline] = useState(defaultDeadline(7));
+  // Priority is calculated automatically from the days left until the deadline.
+  const daysLeft = daysUntil(deadline);
+  const priority = autoPriority(daysLeft, "todo") || "medium";
   const [skillsText, setSkillsText] = useState(
     initialTemplate?.skills || "HTML, CSS, JavaScript, Python, Database, Testing"
   );
@@ -26,6 +37,10 @@ export function ProjectBuilderModal({ employees, initialTemplate = null, onClose
   const handlePreview = async () => {
     if (!title.trim()) {
       setError("Please enter a project title first (e.g., Customer Registration Form).");
+      return;
+    }
+    if (daysLeft === null || daysLeft < 0) {
+      setError("Please choose a deadline that is today or later.");
       return;
     }
     setError("");
@@ -62,6 +77,10 @@ export function ProjectBuilderModal({ employees, initialTemplate = null, onClose
     e.preventDefault();
     if (!title.trim()) {
       setError("Project title is required.");
+      return;
+    }
+    if (daysLeft === null || daysLeft < 0) {
+      setError("Please choose a deadline that is today or later.");
       return;
     }
     setError("");
@@ -182,18 +201,19 @@ export function ProjectBuilderModal({ employees, initialTemplate = null, onClose
                 type="date"
                 className="input"
                 value={deadline}
+                min={defaultDeadline(0)}
                 onChange={(e) => setDeadline(e.target.value)}
                 required
               />
             </div>
             <div className="field">
-              <label>Priority</label>
-              <select className="select" value={priority} onChange={(e) => setPriority(e.target.value)}>
-                <option value="critical">Critical</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
-              </select>
+              <label>Priority (automatic)</label>
+              <div className="input" style={{ display: "flex", alignItems: "center", gap: "0.5rem", background: "var(--bg-elevated)" }} aria-live="polite">
+                <span className={`badge-priority ${priority}`} style={{ fontWeight: 700 }}>{PRIORITY_LABEL[priority]}</span>
+                <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                  {daysLeft === null ? "" : daysLeft < 0 ? "deadline has passed" : `${daysLeft} day${daysLeft === 1 ? "" : "s"} to deadline`}
+                </span>
+              </div>
             </div>
             <div className="field">
               <label>Required Skills</label>

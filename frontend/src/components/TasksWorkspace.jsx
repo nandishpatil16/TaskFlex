@@ -364,7 +364,7 @@ export function TasksWorkspace({
                           </button>
                           <select
                             className="select"
-                            style={{ padding: "0.42rem 0.6rem", fontSize: "0.8rem", flex: 1 }}
+                            style={{ padding: "0.42rem 0.6rem", fontSize: "0.8rem", flex: "1 1 130px", minWidth: 130 }}
                             value={task.status}
                             disabled={savingId === task.id}
                             onChange={(e) => handleTaskUpdate(task.id, { status: e.target.value })}

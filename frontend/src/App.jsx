@@ -14,6 +14,9 @@ import {
   TrendingUp,
   Users,
   ListChecks,
+  Menu,
+  X,
+  MoreHorizontal,
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken } from "./api/client";
 import { isFirebaseConfigured } from "./firebase/config";
@@ -63,6 +66,22 @@ export default function App() {
   const [showProjectBuilder, setShowProjectBuilder] = useState(false);
   const [showNotifDrawer, setShowNotifDrawer] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const [appError, setAppError] = useState("");
+
+  // Any action that fails without its own error handling still tells the user why.
+  useEffect(() => {
+    let timer;
+    const onFail = (event) => {
+      const msg = event?.reason?.message || "Something went wrong. Please try again.";
+      event.preventDefault?.();
+      setAppError(msg);
+      clearTimeout(timer);
+      timer = setTimeout(() => setAppError(""), 5000);
+    };
+    window.addEventListener("unhandledrejection", onFail);
+    return () => { window.removeEventListener("unhandledrejection", onFail); clearTimeout(timer); };
+  }, []);
   const [refreshing, setRefreshing] = useState(false);
 
   const loadWorkspaceData = useCallback(async () => {
@@ -153,6 +172,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    setNavOpen(false);
     setStoredToken("");
     setUser(null);
   };
@@ -160,6 +180,8 @@ export default function App() {
   const handleNavigate = (tab, projectId = "") => {
     setTaskProjectFilter(projectId);
     setActiveTab(tab);
+    setNavOpen(false);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0 });
   };
 
   if (booting) {
@@ -212,7 +234,8 @@ export default function App() {
 
   return (
     <div className="app-layout">
-      <aside className="sidebar">
+      {navOpen && <div className="nav-backdrop" onClick={() => setNavOpen(false)} aria-hidden="true" />}
+      <aside className={`sidebar ${navOpen ? "open" : ""}`} aria-label="Main menu">
         <div className="sidebar-logo">
           <div className="logo-badge"><ListChecks size={20} /></div>
           <div>
@@ -223,6 +246,9 @@ export default function App() {
               Project &amp; Employee Management
             </div>
           </div>
+          <button type="button" className="sidebar-close mobile-only" onClick={() => setNavOpen(false)} aria-label="Close menu">
+            <X size={20} />
+          </button>
         </div>
 
         <nav className="nav-list" aria-label="Primary navigation">
@@ -272,6 +298,9 @@ export default function App() {
 
       <div className="main-area">
         <header className="topbar">
+          <button type="button" className="menu-btn mobile-only" onClick={() => setNavOpen(true)} aria-label="Open menu">
+            <Menu size={22} />
+          </button>
           <div className="topbar-title">
             <h1>{pageTitles[activeTab]?.title}</h1>
             <span>{pageTitles[activeTab]?.sub}</span>
@@ -285,7 +314,7 @@ export default function App() {
                   className="btn btn-danger btn-sm"
                   onClick={() => handleNavigate("meetings")}
                 >
-                  <Megaphone size={14} /> Hall Meeting (10m)
+                  <Megaphone size={14} /> <span className="btn-label">Hall Meeting (10m)</span>
                 </button>
                 <button
                   type="button"
@@ -295,7 +324,7 @@ export default function App() {
                     setShowProjectBuilder(true);
                   }}
                 >
-                  <Plus size={15} /> New Project
+                  <Plus size={15} /> <span className="btn-label">New Project</span>
                 </button>
               </>
             )}
@@ -312,7 +341,7 @@ export default function App() {
 
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm hide-mobile"
               onClick={loadWorkspaceData}
               disabled={refreshing}
               title="Refresh live data"
@@ -411,6 +440,31 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {appError && (
+        <div className="app-error-toast" role="alert" onClick={() => setAppError("")}>
+          <strong>Couldn't complete that</strong>
+          <span>{appError}</span>
+        </div>
+      )}
+
+      <nav className="bottom-nav mobile-only" aria-label="Quick navigation">
+        {[
+          { id: "dashboard", label: "Home", icon: LayoutDashboard },
+          { id: "tasks", label: "Tasks", icon: FolderKanban, badge: deadlineRadar.length || null },
+          { id: "calendar", label: "Calendar", icon: Calendar },
+          { id: "meetings", label: "Meetings", icon: Megaphone },
+        ].map(({ id, label, icon: Icon, badge }) => (
+          <button key={id} type="button" className={activeTab === id ? "on" : ""} onClick={() => handleNavigate(id)} aria-current={activeTab === id ? "page" : undefined}>
+            <span className="bn-icon"><Icon size={20} />{badge ? <i>{badge}</i> : null}</span>
+            {label}
+          </button>
+        ))}
+        <button type="button" className={["directory", "analytics", "leave", "privacy", "terms"].includes(activeTab) ? "on" : ""} onClick={() => setNavOpen(true)}>
+          <span className="bn-icon"><MoreHorizontal size={20} /></span>
+          More
+        </button>
+      </nav>
 
       {showProjectBuilder && isManager && (
         <ProjectBuilderModal

@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --port 5174",
     "build": "vite build",
-    "preview": "vite preview --port 4173"
+    "preview": "vite preview --port 4173",
+    "test": "node tests/backend.test.mjs"
   },
   "dependencies": {
     "firebase": "^11.4.0",

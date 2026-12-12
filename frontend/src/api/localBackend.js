@@ -186,6 +186,10 @@ function logActivity(actorId, actorName, action, summary, entityType, entityId) 
   const id = newId("act");
   set("activity_logs", id, { id, actorId, actorName, action, summary, entityType, entityId, createdAt: nowIso() });
 }
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const validDate = (v) => Boolean(v) && !Number.isNaN(new Date(v).getTime());
+const need = (cond, msg) => { if (!cond) throw new HttpError(400, msg); };
+const TASK_STATUSES = ["todo", "in_progress", "review", "blocked", "done"];
 const sanitize = (u) => { const { password, passwordHash, ...rest } = u; return rest; };
 
 // ---------------------------------------------------------------- helpers
@@ -248,8 +252,12 @@ function enrichProject(p, tasks, users) {
   const pt = tasks.filter((t) => t.projectId === p.id);
   const total = pt.length;
   const ids = [...new Set(pt.map((t) => t.assigneeId).filter(Boolean))];
+  const pdl = daysRemaining(p.deadline);
+  const allDone = total > 0 && pt.every((t) => t.status === "done");
   return {
     ...p,
+    priority: autoPriority(pdl, allDone ? "done" : p.status) || p.priority,
+    daysRemaining: pdl,
     completionPct: total ? Math.round(pt.reduce((s, t) => s + Number(t.progress || 0), 0) / total) : 0,
     taskStats: {
       total,
@@ -315,12 +323,34 @@ const BLUEPRINTS = {
     ["QA & Security", "End-to-end testing & release verification", "Integration tests, security checks and release sign-off.", ["Testing", "Pytest", "Automation", "Security", "CI/CD"], 0.95, "high", 8],
   ],
 };
+const BLUEPRINT_RULES = [
+  ["registration_form", /registration|signup|sign up|onboarding|login|form/],
+  ["dashboard_ui", /dashboard|analytics|chart|report|design system|\bui\b/],
+  ["backend_api", /\bapi\b|microservice|backend|webhook|billing|telemetry|\bauth/],
+];
+const BLUEPRINT_BY_CATEGORY = { "registration form": "registration_form", "backend api": "backend_api",
+  "dashboard ui": "dashboard_ui", "full-stack feature": "fullstack_default" };
+// The category chosen by the manager wins; then the title decides; the description only breaks ties.
 function detectBlueprint(title, description, category) {
-  const t = `${category || ""} ${title} ${description}`.toLowerCase();
-  if (/registration|signup|sign up|onboarding|login|form/.test(t)) return "registration_form";
-  if (/api|microservice|backend|webhook|billing|telemetry|auth/.test(t)) return "backend_api";
-  if (/dashboard|analytics|chart|portal|design system|\bui\b/.test(t)) return "dashboard_ui";
+  const c = BLUEPRINT_BY_CATEGORY[(category || "").trim().toLowerCase()];
+  if (c) return c;
+  for (const text of [title || "", description || ""]) {
+    const t = text.toLowerCase();
+    for (const [key, re] of BLUEPRINT_RULES) if (re.test(t)) return key;
+  }
   return "fullstack_default";
+}
+// Which team naturally owns each workflow stage.
+const STAGE_TEAMS = {
+  "UI / UX Design": ["UI/UX Design Team"], "Frontend": ["Frontend Team"],
+  "Backend API": ["Backend & API Team"], "Backend Integration": ["Backend & API Team"],
+  "Architecture": ["Backend & API Team"], "Database & Firebase": ["Database & Cloud Team"],
+  "Cloud & Database": ["Database & Cloud Team", "DevOps & Security Team"],
+  "QA & Security": ["Testing & QA Team"], "QA & Release": ["Testing & QA Team"],
+};
+function onLeave(uid, from, to) {
+  return list("leaves").some((l) => l.employeeId === uid && l.status === "approved" && !/home|wfh/i.test(l.leaveType || "")
+    && new Date(l.startDate) <= to && new Date(`${(l.endDate || l.startDate).slice(0, 10)}T23:59:59Z`) >= from);
 }
 function generatePlan({ title, description = "", deadline, startDate, category, priority = "medium", requiredSkills = [] }) {
   const now = new Date();
@@ -329,7 +359,7 @@ function generatePlan({ title, description = "", deadline, startDate, category, 
   if (!(end > start)) end = new Date(start.getTime() + 5 * DAY);
   const span = Math.max(DAY, end - start);
   const key = detectBlueprint(title, description, category);
-  const vols = list("users").filter((u) => u.role === "employee" && u.active !== false);
+  const vols = list("users").filter((u) => u.role === "employee" && u.active !== false && !onLeave(u.uid, now, now));
   const tasks = list("tasks");
   const active = {}, hours = {}, planned = {};
   for (const v of vols) {
@@ -338,13 +368,18 @@ function generatePlan({ title, description = "", deadline, startDate, category, 
   }
   const bonus = { available: 14, focus: 8, busy: 1, in_meeting: 3 };
   const extra = new Set(requiredSkills.map((s) => s.trim().toLowerCase()).filter(Boolean));
-  const out = BLUEPRINTS[key].map(([stage, stitle, desc, skills, ratio, prio, hrs], idx) => {
-    const want = new Set([...skills.map((s) => s.toLowerCase()), ...(idx === 1 ? extra : [])]);
+  const out = BLUEPRINTS[key].map(([stage, stitle, desc, skills, ratio, prio, hrs]) => {
+    const want = skills.map((s) => s.toLowerCase());
+    const teams = STAGE_TEAMS[stage] || [];
     let best = null, bestScore = -1e9, matched = [];
     for (const v of vols) {
       const have = Object.fromEntries((v.skills || []).map((s) => [s.toLowerCase(), s]));
-      const m = [...want].filter((s) => have[s]).map((s) => have[s]);
-      const score = (m.length / Math.max(1, skills.length)) * 65 + (bonus[v.availabilityStatus] ?? 5)
+      // Stage skills decide the match; the project's extra skills only add a small bonus
+      // when they are also relevant to this stage's work.
+      const m = want.filter((s) => have[s]).map((s) => have[s]);
+      const extraHits = [...extra].filter((s) => have[s] && want.includes(s)).length;
+      const score = (m.length / Math.max(1, skills.length)) * 65 + extraHits * 3
+        + (teams.includes(v.team) ? 20 : 0) + (bonus[v.availabilityStatus] ?? 5)
         - active[v.uid] * 6 - hours[v.uid] * 0.4 - planned[v.uid] * 18;
       if (score > bestScore) { bestScore = score; best = v; matched = m; }
     }
@@ -402,7 +437,9 @@ route("POST", "/api/auth/login", ({ body }) => {
 
 route("POST", "/api/auth/register", ({ body }) => {
   const email = (body.email || "").trim().toLowerCase();
-  if (!email || !body.password || (body.password || "").length < 6) throw new HttpError(400, "Please fill in all fields (password min 6 characters).");
+  need((body.displayName || "").trim().length >= 2, "Please enter your full name.");
+  need(EMAIL_RE.test(email), "Please enter a valid email address.");
+  need((body.password || "").length >= 6, "Password must be at least 6 characters.");
   if (list("users").some((x) => (x.email || "").toLowerCase() === email)) {
     throw new HttpError(409, "An account with this email already exists. Please sign in instead.");
   }
@@ -462,6 +499,9 @@ route("GET", "/api/projects", ({ user }) => {
 route("POST", "/api/projects/preview-workflow", ({ user, body }) => { requireManager(user); if (body.category === "Auto-Detect") body.category = ""; return { plan: generatePlan(body) }; });
 route("POST", "/api/projects", ({ user, body }) => {
   requireManager(user);
+  need((body.title || "").trim().length >= 3, "Project title must be at least 3 characters.");
+  need(validDate(body.deadline), "Please choose a valid project deadline.");
+  need(daysRemaining(body.deadline) >= 0, "The project deadline cannot be in the past.");
   const id = newId("proj");
   if (body.category === "Auto-Detect") body.category = "";
   let drafts = [], category = body.category || "General";
@@ -474,6 +514,7 @@ route("POST", "/api/projects", ({ user, body }) => {
   const created = [];
   const notified = new Set();
   for (const t of drafts) {
+    if (!t.assigneeId || !get("users", t.assigneeId)) continue;
     const tid = newId("task");
     const doc = { id: tid, projectId: id, stage: t.stage || "General", title: (t.title || "").trim(),
       description: (t.description || "").trim(), priority: t.priority || p.priority, status: "todo", progress: 0,
@@ -514,6 +555,8 @@ route("POST", "/api/tasks", ({ user, body }) => {
   const p = get("projects", body.projectId);
   if (!p) throw new HttpError(404, "Project not found.");
   if (!get("users", body.assigneeId)) throw new HttpError(404, "Employee not found.");
+  need((body.title || "").trim().length >= 3, "Task title must be at least 3 characters.");
+  need(validDate(body.dueDate), "Please choose a valid due date.");
   const id = newId("task");
   const doc = { id, projectId: body.projectId, stage: body.stage || "General", title: (body.title || "").trim(),
     description: (body.description || "").trim(), priority: body.priority || "medium", status: "todo", progress: 0,
@@ -531,6 +574,14 @@ route("PATCH", "/api/tasks/:id", ({ user, params, body }) => {
   if (!task) throw new HttpError(404, "Task not found.");
   const isMgr = user.role === "manager";
   if (!isMgr && task.assigneeId !== user.uid) throw new HttpError(403, "Employees can only update their own tasks.");
+  if (body.status != null) need(TASK_STATUSES.includes(body.status), "Unknown task status.");
+  if (body.progress != null) {
+    const n = Number(body.progress);
+    need(Number.isFinite(n), "Progress must be a number.");
+    body.progress = Math.max(0, Math.min(100, Math.round(n)));
+  }
+  if (isMgr && body.assigneeId != null) need(get("users", body.assigneeId), "Employee not found.");
+  if (isMgr && body.dueDate != null) need(validDate(body.dueDate), "Please choose a valid due date.");
   const upd = { updatedAt: nowIso() };
   if (isMgr) {
     for (const k of ["title", "description", "priority", "assigneeId", "dueDate"]) if (body[k] != null) upd[k] = body[k];
@@ -543,12 +594,21 @@ route("PATCH", "/api/tasks/:id", ({ user, params, body }) => {
   else if (body.progress === 100 && body.status == null) status = "done";
   else if (body.progress != null && body.progress > 0 && body.progress < 100 && status === "todo") status = "in_progress";
   else if (body.status === "todo" && body.progress == null) progress = 0;
+  else if (body.status != null && body.status !== "done" && body.progress == null && progress >= 100) progress = 90;
   upd.status = status; upd.progress = progress;
   if (body.comment && body.comment.trim()) {
     upd.comments = [...(task.comments || []), { id: newId("c"), authorId: user.uid, authorName: user.displayName,
       text: body.comment.trim(), createdAt: nowIso() }];
   }
   const updated = update("tasks", params.id, upd);
+  if (isMgr && upd.assigneeId && upd.assigneeId !== task.assigneeId) {
+    notify(upd.assigneeId, "task_assigned", `New assignment: ${updated.title}`,
+      `${user.displayName} assigned you '${updated.title}' (due ${(updated.dueDate || "").slice(0, 10)}).`, "tasks", params.id, "high");
+  }
+  if (isMgr && upd.dueDate && upd.dueDate !== task.dueDate && updated.assigneeId) {
+    notify(updated.assigneeId, "deadline_changed", `Deadline changed: ${updated.title}`,
+      `New due date: ${(upd.dueDate || "").slice(0, 10)}.`, "tasks", params.id, "high");
+  }
   const p = get("projects", task.projectId);
   if (p) {
     const pt = list("tasks").filter((t) => t.projectId === p.id);
@@ -581,6 +641,8 @@ route("GET", "/api/meetings", () => {
 const activeEmployeeIds = () => list("users").filter((u) => u.role === "employee" && u.active !== false).map((u) => u.uid);
 route("POST", "/api/meetings", ({ user, body }) => {
   requireManager(user);
+  need((body.title || "").trim().length >= 3, "Meeting title must be at least 3 characters.");
+  need(validDate(body.scheduledAt), "Please choose a valid meeting date and time.");
   const id = newId("mtg");
   const doc = { id, title: (body.title || "").trim(), agenda: (body.agenda || "").trim(), scheduledAt: body.scheduledAt,
     location: (body.location || "").trim(), attendeeIds: body.attendeeIds?.length ? body.attendeeIds : activeEmployeeIds(),
@@ -596,7 +658,7 @@ route("POST", "/api/meetings", ({ user, body }) => {
 });
 route("POST", "/api/meetings/urgent-hall-summon", ({ user, body }) => {
   requireManager(user);
-  const mins = Number(body.minutesUntilStart || 10);
+  const mins = Math.max(1, Math.min(120, Number(body.minutesUntilStart) || 10));
   const hall = (body.hall || "Main Hall").trim();
   const topic = (body.topic || "Team sync").trim();
   const id = newId("mtg");
@@ -630,6 +692,7 @@ route("POST", "/api/meetings/:id/notify-10min", ({ user, params }) => {
 route("POST", "/api/meetings/:id/ack", ({ user, params, body }) => {
   const m = get("meetings", params.id);
   if (!m) throw new HttpError(404, "Meeting not found.");
+  need(body.status, "Please choose a response.");
   const acks = { ...(m.acks || {}), [user.uid]: { status: body.status, note: (body.note || "").trim(),
     displayName: user.displayName, updatedAt: nowIso() } };
   const updated = update("meetings", m.id, { acks });
@@ -643,6 +706,7 @@ route("DELETE", "/api/meetings/:id", ({ user, params }) => { requireManager(user
 
 route("GET", "/api/reports", () => ({ reports: list("reports") }));
 route("POST", "/api/reports", ({ user, body }) => {
+  need((body.title || body.summary || "").trim(), "Please add a title or summary to the report.");
   const id = newId("rep");
   return { report: set("reports", id, { id, ...body, authorId: user.uid, authorName: user.displayName, status: "pending_review", createdAt: nowIso() }) };
 });
@@ -678,6 +742,7 @@ route("GET", "/api/directory/messages", ({ user }) => ({
 route("POST", "/api/directory/messages", ({ user, body }) => {
   const r = get("users", body.recipientId);
   if (!r) throw new HttpError(404, "Recipient not found.");
+  need((body.message || "").trim(), "Please write a message.");
   const id = newId("msg");
   const doc = { id, senderId: user.uid, senderName: user.displayName, senderRole: user.role, recipientId: r.uid,
     recipientName: r.displayName, subject: (body.subject || "").trim() || "Message", message: (body.message || "").trim(),
@@ -693,6 +758,7 @@ route("GET", "/api/directives", () => ({
 }));
 route("POST", "/api/directives", ({ user, body }) => {
   requireManager(user);
+  need((body.title || "").trim() && (body.message || "").trim(), "Please add a title and a message.");
   const id = newId("dir");
   const target = body.targetEmployeeId ? get("users", body.targetEmployeeId) : null;
   const doc = { id, title: (body.title || "").trim(), message: (body.message || "").trim(), category: body.category || "announcement",
@@ -713,6 +779,12 @@ route("GET", "/api/leaves", ({ user }) => {
   return { leaves: items.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || "")) };
 });
 route("POST", "/api/leaves", ({ user, body }) => {
+  need(validDate(body.startDate) && validDate(body.endDate), "Please choose start and end dates.");
+  need(new Date(body.endDate) >= new Date(body.startDate), "End date cannot be before the start date.");
+  need(daysRemaining(body.startDate) >= 0, "Leave cannot start in the past.");
+  const clash = list("leaves").find((l) => l.employeeId === user.uid && l.status !== "rejected"
+    && l.startDate <= body.endDate && l.endDate >= body.startDate);
+  need(!clash, `You already have a ${clash?.status} request for ${clash?.startDate} to ${clash?.endDate}.`);
   const id = newId("lv");
   const doc = { id, employeeId: user.uid, employeeName: user.displayName, team: user.team || "Employees",
     leaveType: body.leaveType || "annual_leave", startDate: body.startDate, endDate: body.endDate,
@@ -728,6 +800,8 @@ route("PATCH", "/api/leaves/:id", ({ user, params, body }) => {
   requireManager(user);
   const l = get("leaves", params.id);
   if (!l) throw new HttpError(404, "Request not found.");
+  need(["approved", "rejected"].includes(body.status), "Decision must be approved or rejected.");
+  need(l.status === "pending", `This request was already ${l.status}.`);
   const updated = update("leaves", l.id, { status: body.status, decisionNote: (body.note || "").trim(), reviewedBy: user.displayName });
   notify(l.employeeId, "leave_decision", `Leave request ${body.status}`,
     `${user.displayName} ${body.status} your request (${l.startDate} to ${l.endDate}).`, "leave", l.id);

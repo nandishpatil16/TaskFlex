@@ -2,26 +2,46 @@ import React, { useState } from "react";
 import { CalendarOff, Check, Send, X } from "lucide-react";
 import { api } from "../api/client";
 
+const localToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
 export function LeavePlanner({ user, leaves, onRefresh }) {
   const isManager = user.role === "manager";
   const [leaveType, setLeaveType] = useState("wfh");
-  const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 10));
-  const [endDate, setEndDate] = useState(new Date().toISOString().slice(0, 10));
+  const [startDate, setStartDate] = useState(localToday());
+  const [endDate, setEndDate] = useState(localToday());
   const [reason, setReason] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+  const [isError, setIsError] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const show = (msg, err = false) => { setStatusMsg(msg); setIsError(err); };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    await api.requestLeave({ leaveType, startDate, endDate, reason });
-    setReason("");
-    setStatusMsg("Leave / availability request submitted.");
-    await onRefresh();
+    if (endDate < startDate) return show("End date cannot be before the start date.", true);
+    setBusy(true);
+    try {
+      await api.requestLeave({ leaveType, startDate, endDate, reason });
+      setReason("");
+      show("Leave / availability request submitted. Your manager has been notified.");
+      await onRefresh();
+    } catch (err) {
+      show(err.message || "Could not submit the request.", true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleDecision = async (id, status) => {
-    await api.decideLeave(id, { status, note: status === "approved" ? "Approved by manager" : "Declined due to sprint schedule" });
-    setStatusMsg(`Request marked as ${status}.`);
-    await onRefresh();
+    try {
+      await api.decideLeave(id, { status, note: status === "approved" ? "Approved by manager" : "Declined due to sprint schedule" });
+      show(`Request marked as ${status}. The employee has been notified.`);
+      await onRefresh();
+    } catch (err) {
+      show(err.message || "Could not update the request.", true);
+    }
   };
 
   return (
@@ -32,9 +52,9 @@ export function LeavePlanner({ user, leaves, onRefresh }) {
           style={{
             padding: "0.75rem 1rem",
             borderRadius: 8,
-            background: "rgba(67, 56, 202, 0.12)",
-            border: "1px solid rgba(67, 56, 202, 0.35)",
-            color: "var(--accent-primary)",
+            background: isError ? "rgba(220, 38, 38, 0.1)" : "rgba(67, 56, 202, 0.12)",
+            border: `1px solid ${isError ? "rgba(220, 38, 38, 0.35)" : "rgba(67, 56, 202, 0.35)"}`,
+            color: isError ? "#b91c1c" : "var(--accent-primary)",
             fontSize: "0.84rem",
             fontWeight: 600,
           }}
@@ -63,11 +83,11 @@ export function LeavePlanner({ user, leaves, onRefresh }) {
           </div>
           <div className="field">
             <label>Start Date</label>
-            <input type="date" className="input" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
+            <input type="date" className="input" value={startDate} min={localToday()} onChange={(e) => { setStartDate(e.target.value); if (endDate < e.target.value) setEndDate(e.target.value); }} required />
           </div>
           <div className="field">
             <label>End Date</label>
-            <input type="date" className="input" value={endDate} onChange={(e) => setEndDate(e.target.value)} required />
+            <input type="date" className="input" value={endDate} min={startDate} onChange={(e) => setEndDate(e.target.value)} required />
           </div>
         </div>
 
@@ -82,7 +102,7 @@ export function LeavePlanner({ user, leaves, onRefresh }) {
           />
         </div>
 
-        <button type="submit" className="btn btn-primary btn-sm">
+        <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
           <Send size={14} /> Submit Request
         </button>
       </form>
