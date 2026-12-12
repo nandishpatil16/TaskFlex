@@ -1,6 +1,6 @@
 # TaskFlex — Project & Employee Management System
 
-**Live demo:** deployed on Vercel (static build of `frontend/`, runs fully in the browser with demo data).
+**Live demo:** https://task-flex-ashen.vercel.app (Vercel, static build of `frontend/`, runs fully in the browser with demo data).
 
 Demo logins: Manager `elena.vance@taskflex.io` / `Manager@2026` · Employee `marcus.chen@taskflex.io` / `Employee@2026`
 
