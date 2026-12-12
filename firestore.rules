@@ -1,0 +1,71 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isManager() {
+      return isSignedIn() && userDoc().role == 'manager';
+    }
+
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isManager() || (isSignedIn() && request.auth.uid == userId && request.resource.data.role == 'employee');
+      allow update: if isManager() || (isSignedIn() && request.auth.uid == userId && request.resource.data.role == resource.data.role);
+      allow delete: if isManager();
+    }
+
+    match /projects/{projectId} {
+      allow read: if isSignedIn();
+      allow write: if isManager();
+    }
+
+    match /tasks/{taskId} {
+      allow read: if isSignedIn();
+      allow create, delete: if isManager();
+      allow update: if isManager() || (
+        isSignedIn() &&
+        resource.data.assigneeId == request.auth.uid &&
+        request.resource.data.assigneeId == resource.data.assigneeId &&
+        request.resource.data.dueDate == resource.data.dueDate
+      );
+    }
+
+    match /meetings/{meetingId} {
+      allow read: if isSignedIn();
+      allow create, delete: if isManager();
+      allow update: if isManager() || (
+        isSignedIn() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['acks'])
+      );
+    }
+
+    match /reports/{reportId} {
+      allow read: if isManager() || (isSignedIn() && resource.data.authorId == request.auth.uid);
+      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+      allow update: if isManager();
+      allow delete: if isManager();
+    }
+
+    match /notifications/{notifId} {
+      allow read: if isSignedIn() && resource.data.recipientId == request.auth.uid;
+      allow update: if isSignedIn() && resource.data.recipientId == request.auth.uid;
+      allow create: if isManager();
+    }
+
+    match /direct_messages/{msgId} {
+      allow read: if isSignedIn() && (resource.data.senderId == request.auth.uid || resource.data.recipientId == request.auth.uid);
+      allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid;
+    }
+
+    match /activity_logs/{logId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn();
+    }
+  }
+}
